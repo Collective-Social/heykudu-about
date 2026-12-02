@@ -2,6 +2,7 @@
 "use client";
 
 import React, { useState, useEffect, useRef, useCallback } from "react";
+import Link from "next/link";
 import { motion, AnimatePresence } from "framer-motion";
 import QRCodeLib from "qrcode";
 import {
@@ -16,6 +17,8 @@ import {
   Users,
   Mail,
   AlertCircle,
+  ChevronUp,
+  ChevronDown,
 } from "lucide-react";
 import { supabaseBrowser as supabase } from "@/lib/supabaseBrowser";
 import {
@@ -256,15 +259,19 @@ function buildInstantSmartSynthesis(
 
   const primaryMatches = new Set(scored[0]?.matches || []);
   const unclustered = texts.find((t) => !primaryMatches.has(t));
-  const chosenDistinctive = unclustered || texts[texts.length - 1] || texts[0];
+  const chosenDistinctive =
+    texts.length >= 2 ? unclustered || texts[texts.length - 1] || "" : "";
+  const formattedDistinctive =
+    chosenDistinctive && chosenDistinctive !== topThemes[0]?.insight
+      ? chosenDistinctive.length > 130
+        ? `${chosenDistinctive.slice(0, 127)}...`
+        : chosenDistinctive
+      : undefined;
 
   return {
     headline: defaultHeadlines[questionIndex] || defaultHeadlines[0],
     themes: topThemes,
-    distinctiveVoice:
-      chosenDistinctive.length > 130
-        ? `${chosenDistinctive.slice(0, 127)}...`
-        : chosenDistinctive,
+    distinctiveVoice: formattedDistinctive,
     responseCount: texts.length,
     generatedAt: new Date().toISOString(),
   };
@@ -325,6 +332,7 @@ export function WorkshopPulseView({
   const [hostStageView, setHostStageView] = useState<"qr" | "answers">("qr");
   const [qrSvgMarkup, setQrSvgMarkup] = useState<string>("");
   const [geminiSummaryByQ, setGeminiSummaryByQ] = useState<Record<number, WorkshopAISummary>>({});
+  const [aiMinimizedByQ, setAiMinimizedByQ] = useState<Record<number, boolean>>({});
   const lastGeminiCountByQRef = useRef<Record<number, number>>({});
 
   // Participant state (typing only — zero mic popups, zero pinch-zoom)
@@ -1209,19 +1217,21 @@ export function WorkshopPulseView({
                 </div>
               </div>
 
-              {/* AUTOMATIC MINIMALIST SMART AI CONTAINER ACROSS THE TOP */}
+              {/* AUTOMATIC MINIMALIST SMART AI CONTAINER ACROSS THE TOP (Collapsible) */}
               {liveSynthesis && (
                 <motion.div
                   initial={{ opacity: 0, y: 8 }}
                   animate={{ opacity: 1, y: 0 }}
-                  className="rounded-3xl p-6 sm:p-7 space-y-5"
+                  className="rounded-3xl"
                   style={{
                     background: "linear-gradient(135deg, #0f172a 0%, #1e1b4b 55%, #312e81 100%)",
                     color: "#ffffff",
                     boxShadow: "0 12px 34px rgba(30, 27, 75, 0.16)",
+                    padding: aiMinimizedByQ[safeIdx] ? "14px 22px" : "24px 26px",
+                    transition: "padding 0.2s ease",
                   }}
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
                     <div
                       className="flex items-center gap-2 text-sm font-bold"
                       style={{ color: "#c4b5fd" }}
@@ -1229,71 +1239,116 @@ export function WorkshopPulseView({
                       <Sparkles className="w-4 h-4" />
                       <span>HeyKudu AI • Live Collective Synthesis</span>
                     </div>
-                    <span className="text-sm" style={{ color: "rgba(226, 232, 240, 0.72)" }}>
-                      Shared patterns + quieter voices preserved
-                    </span>
-                  </div>
 
-                  <div
-                    className="grid"
-                    style={{
-                      gridTemplateColumns: "repeat(auto-fit, minmax(250px, 1fr))",
-                      gap: "16px",
-                    }}
-                  >
-                    {liveSynthesis.themes.map((theme, tIdx) => (
-                      <div
-                        key={tIdx}
-                        className="rounded-2xl p-4 space-y-1.5"
-                        style={{
-                          backgroundColor: "rgba(255, 255, 255, 0.08)",
-                          border: "1px solid rgba(255, 255, 255, 0.14)",
-                        }}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-base font-bold" style={{ color: "#ffffff" }}>
-                            {theme.title}
-                          </span>
-                          {theme.share && (
-                            <span
-                              className="text-xs font-bold px-2.5 py-0.5 rounded-full"
-                              style={{
-                                backgroundColor: "rgba(167, 139, 250, 0.25)",
-                                color: "#ede9fe",
-                              }}
-                            >
-                              {theme.share}
-                            </span>
-                          )}
-                        </div>
-                        <p
-                          className="text-sm leading-relaxed"
-                          style={{ color: "rgba(241, 245, 249, 0.85)" }}
+                    <div className="flex items-center gap-3">
+                      {!aiMinimizedByQ[safeIdx] && (
+                        <span
+                          className="hidden sm:inline text-sm"
+                          style={{ color: "rgba(226, 232, 240, 0.72)" }}
                         >
-                          {theme.insight}
-                        </p>
-                      </div>
-                    ))}
-
-                    {liveSynthesis.distinctiveVoice && (
-                      <div
-                        className="rounded-2xl p-4 space-y-1.5"
+                          Shared patterns + quieter voices preserved
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAiMinimizedByQ((prev) => ({
+                            ...prev,
+                            [safeIdx]: !prev[safeIdx],
+                          }))
+                        }
+                        aria-expanded={!aiMinimizedByQ[safeIdx]}
+                        className="cursor-pointer transition-all active:scale-95 inline-flex items-center"
                         style={{
-                          backgroundColor: "rgba(16, 185, 129, 0.12)",
-                          border: "1px solid rgba(110, 231, 183, 0.32)",
+                          gap: "6px",
+                          height: "32px",
+                          padding: "0 12px",
+                          borderRadius: "999px",
+                          backgroundColor: "rgba(255, 255, 255, 0.1)",
+                          border: "1px solid rgba(255, 255, 255, 0.18)",
+                          color: "#e2e8f0",
+                          fontSize: "12px",
+                          fontWeight: 600,
                         }}
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-base font-bold" style={{ color: "#a7f3d0" }}>
-                            Distinctive / Quieter Angle
-                          </span>
-                        </div>
-                        <p className="text-sm leading-relaxed" style={{ color: "#ecfdf5" }}>
-                          “{liveSynthesis.distinctiveVoice}”
-                        </p>
-                      </div>
-                    )}
+                        {aiMinimizedByQ[safeIdx] ? (
+                          <>
+                            <span>Expand</span>
+                            <ChevronDown className="w-3.5 h-3.5" />
+                          </>
+                        ) : (
+                          <>
+                            <span>Minimize</span>
+                            <ChevronUp className="w-3.5 h-3.5" />
+                          </>
+                        )}
+                      </button>
+                    </div>
                   </div>
+
+                  {!aiMinimizedByQ[safeIdx] && (
+                    <div
+                      className="grid"
+                      style={{
+                        gridTemplateColumns: "repeat(auto-fit, minmax(250px, 1fr))",
+                        gap: "16px",
+                        marginTop: "18px",
+                      }}
+                    >
+                      {liveSynthesis.themes.map((theme, tIdx) => (
+                        <div
+                          key={tIdx}
+                          className="rounded-2xl p-4 space-y-1.5"
+                          style={{
+                            backgroundColor: "rgba(255, 255, 255, 0.08)",
+                            border: "1px solid rgba(255, 255, 255, 0.14)",
+                          }}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-base font-bold" style={{ color: "#ffffff" }}>
+                              {theme.title}
+                            </span>
+                            {theme.share && (
+                              <span
+                                className="text-xs font-bold px-2.5 py-0.5 rounded-full"
+                                style={{
+                                  backgroundColor: "rgba(167, 139, 250, 0.25)",
+                                  color: "#ede9fe",
+                                }}
+                              >
+                                {theme.share}
+                              </span>
+                            )}
+                          </div>
+                          <p
+                            className="text-sm leading-relaxed"
+                            style={{ color: "rgba(241, 245, 249, 0.85)" }}
+                          >
+                            {theme.insight}
+                          </p>
+                        </div>
+                      ))}
+
+                      {liveSynthesis.distinctiveVoice && (
+                        <div
+                          className="rounded-2xl p-4 space-y-1.5"
+                          style={{
+                            backgroundColor: "rgba(16, 185, 129, 0.12)",
+                            border: "1px solid rgba(110, 231, 183, 0.32)",
+                          }}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-base font-bold" style={{ color: "#a7f3d0" }}>
+                              Distinctive / Quieter Angle
+                            </span>
+                          </div>
+                          <p className="text-sm leading-relaxed" style={{ color: "#ecfdf5" }}>
+                            “{liveSynthesis.distinctiveVoice}”
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </motion.div>
               )}
 
@@ -1420,6 +1475,25 @@ export function WorkshopPulseView({
   const alreadySubmittedText = submittedByQuestion[safeIdx];
   const currentDraft = drafts[safeIdx] || "";
   const hasNextActivity = safeIdx < questions.length - 1;
+  const allActivitiesCompleted =
+    questions.length > 0 && questions.every((_, i) => Boolean(submittedByQuestion[i]));
+  const canBrowseAboutSite = showThankYouScreen || allActivitiesCompleted || leadSaved;
+
+  const brandLogoContent = (
+    <>
+      <div
+        className="p-1.5 rounded-xl"
+        style={{ backgroundColor: "rgba(255, 255, 255, 0.2)" }}
+      >
+        <img
+          src={kuduWhiteLogo}
+          alt="heykudu"
+          style={{ width: "20px", height: "20px", objectFit: "contain" }}
+        />
+      </div>
+      <span className="text-lg font-extrabold tracking-tight text-white">heykudu</span>
+    </>
+  );
 
   return (
     <div
@@ -1432,19 +1506,17 @@ export function WorkshopPulseView({
       {/* Clear Activity Tabs at Top */}
       <header className="w-full max-w-lg mx-auto px-5 pt-5 pb-2 space-y-4">
         <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div
-              className="p-1.5 rounded-xl"
-              style={{ backgroundColor: "rgba(255, 255, 255, 0.2)" }}
+          {canBrowseAboutSite ? (
+            <Link
+              href="/?utm_source=heltasa_workshop&utm_medium=header_logo&utm_campaign=heltasa_2026"
+              className="flex items-center gap-2.5 cursor-pointer active:scale-95 transition-transform"
+              style={{ textDecoration: "none", color: "#ffffff" }}
             >
-              <img
-                src={kuduWhiteLogo}
-                alt="heykudu"
-                style={{ width: "20px", height: "20px", objectFit: "contain" }}
-              />
-            </div>
-            <span className="text-lg font-extrabold tracking-tight text-white">heykudu</span>
-          </div>
+              {brandLogoContent}
+            </Link>
+          ) : (
+            <div className="flex items-center gap-2.5">{brandLogoContent}</div>
+          )}
 
           {showThankYouScreen && (
             <button
@@ -1589,15 +1661,33 @@ export function WorkshopPulseView({
                 <motion.div
                   initial={{ opacity: 0, y: 8 }}
                   animate={{ opacity: 1, y: 0 }}
-                  className="rounded-2xl p-5 space-y-2"
-                  style={{ backgroundColor: "#f5f3ff", border: "1.5px solid #ddd6fe" }}
+                  className="space-y-4"
                 >
-                  <p className="text-base font-bold" style={{ color: "#5b21b6" }}>
-                    ✓ You’re connected with HeyKudu
-                  </p>
-                  <p className="text-sm text-slate-600">
-                    Enjoy the rest of the HELTASA workshop!
-                  </p>
+                  <div
+                    className="rounded-2xl p-5 space-y-2"
+                    style={{ backgroundColor: "#f5f3ff", border: "1.5px solid #ddd6fe" }}
+                  >
+                    <p className="text-base font-bold" style={{ color: "#5b21b6" }}>
+                      ✓ You’re connected with HeyKudu
+                    </p>
+                    <p className="text-sm text-slate-600">
+                      Enjoy the rest of the HELTASA workshop — or explore how HeyKudu works below.
+                    </p>
+                  </div>
+
+                  <Link
+                    href="/?utm_source=heltasa_workshop&utm_medium=thank_you_cta&utm_campaign=heltasa_2026"
+                    className="w-full h-14 rounded-xl text-white font-bold shadow-lg flex items-center justify-center gap-2 active:scale-95 transition-all cursor-pointer"
+                    style={{
+                      background: "linear-gradient(135deg, #7c3aed 0%, #4f46e5 100%)",
+                      color: "#ffffff",
+                      fontSize: "16px",
+                      textDecoration: "none",
+                    }}
+                  >
+                    <span>Explore HeyKudu</span>
+                    <ArrowRight className="w-5 h-5" />
+                  </Link>
                 </motion.div>
               ) : (
                 <motion.form
