@@ -353,6 +353,7 @@ export function WorkshopPulseView({
   const [responses, setResponses] = useState<WorkshopResponseRow[]>([]);
   const [confirmClearIdx, setConfirmClearIdx] = useState<number | null>(null);
   const [clearingResponses, setClearingResponses] = useState<boolean>(false);
+  const [exportingCsv, setExportingCsv] = useState<boolean>(false);
   const [hostPin, setHostPin] = useState<string>(initialHostKey || "heltasa");
   const [statusNotice, setStatusNotice] = useState<{
     message: string;
@@ -470,6 +471,10 @@ export function WorkshopPulseView({
               delete next[q.index];
               return next;
             });
+          } else {
+            setGeminiSummaryByQ((prev) =>
+              prev[q.index] ? prev : { ...prev, [q.index]: q.ai_summary as WorkshopAISummary }
+            );
           }
           if (clearedEpoch > 0) {
             try {
@@ -670,13 +675,21 @@ export function WorkshopPulseView({
     fetchServerLiveSynthesis(currentQuestion.prompt, qResponses).then((res) => {
       if (!cancelled && res) {
         setGeminiSummaryByQ((prev) => ({ ...prev, [safeIdx]: res }));
+        supabase
+          .rpc("update_workshop_host_state", {
+            p_session_code: activeCode,
+            p_host_pin: hostPin,
+            p_ai_summary_index: safeIdx,
+            p_ai_summary: res,
+          })
+          .then(() => {});
       }
     });
 
     return () => {
       cancelled = true;
     };
-  }, [isHostMode, hostStageView, safeIdx, responses, currentQuestion]);
+  }, [isHostMode, hostStageView, safeIdx, responses, currentQuestion, activeCode, hostPin]);
 
   const handleParticipantSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -749,8 +762,6 @@ export function WorkshopPulseView({
         localStorage.setItem(`heykudu_heltasa_lead_saved_${activeCode}`, "true");
       } catch {}
 
-      let savedToLeads = false;
-
       const { error: rpcErr } = await supabase.rpc("capture_innovation_fair_lead", {
         p_email: cleanEmail,
         p_first_name: firstName,
@@ -760,10 +771,8 @@ export function WorkshopPulseView({
         p_reference: referenceText,
       });
 
-      if (!rpcErr) {
-        savedToLeads = true;
-      } else {
-        const { error: directErr } = await supabase.from("leads").upsert(
+      if (rpcErr) {
+        await supabase.from("leads").upsert(
           {
             first_name: firstName,
             last_name: lastName,
@@ -776,31 +785,6 @@ export function WorkshopPulseView({
           },
           { onConflict: "email" }
         );
-        if (!directErr) savedToLeads = true;
-      }
-
-      if (!savedToLeads) {
-        try {
-          await supabase.from("marketing_leads").insert({
-            full_name: `${firstName} ${lastName}`.trim(),
-            email: cleanEmail,
-            institution,
-            role: "HELTASA Workshop Participant",
-            funnel_variant: "heltasa_workshop_thank_you",
-            utm_source: "heltasa_workshop_qr",
-            utm_campaign: "heltasa_2026",
-            utm_medium: activeCode,
-            deliverable_requested: goalText,
-            status: "new",
-            metadata: {
-              event: "HELTASA",
-              session_code: activeCode,
-              terms_accepted: true,
-              privacy_accepted: true,
-              legal_version: LEGAL_VERSION,
-            },
-          });
-        } catch {}
       }
 
       setLeadSaved(true);
@@ -865,6 +849,97 @@ export function WorkshopPulseView({
       showNotice("Could not clear responses right now.", "error");
     } finally {
       setClearingResponses(false);
+    }
+  };
+
+  const handleHostExportCsv = async () => {
+    if (exportingCsv) return;
+    setExportingCsv(true);
+    try {
+      const { data: allRows, error } = await supabase
+        .from("workshop_responses")
+        .select("id, session_code, question_index, response_text, input_method, created_at")
+        .eq("session_code", activeCode)
+        .order("question_index", { ascending: true })
+        .order("created_at", { ascending: true })
+        .limit(5000);
+
+      const rowsToExport =
+        !error && Array.isArray(allRows)
+          ? (allRows as WorkshopResponseRow[])
+          : [...responses].sort(
+              (a, b) =>
+                a.question_index - b.question_index ||
+                new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+            );
+
+      if (rowsToExport.length === 0) {
+        showNotice("No responses to export yet.", "error");
+        return;
+      }
+
+      const escapeCsv = (val: string | number | null | undefined) => {
+        const str = String(val ?? "");
+        if (/[",\r\n]/.test(str)) {
+          return `"${str.replace(/"/g, '""')}"`;
+        }
+        return str;
+      };
+
+      const header = [
+        "Session Code",
+        "Activity",
+        "Question Prompt",
+        "Participant Response",
+        "AI Synthesis Themes",
+        "Submitted At (SAST)",
+      ];
+
+      const lines = [header.map(escapeCsv).join(",")];
+
+      for (const r of rowsToExport) {
+        const q = questions[r.question_index];
+        const qLabel = `Activity ${r.question_index + 1}`;
+        const qPrompt = q?.prompt || "";
+        const qForSummary = rowsToExport.filter((x) => x.question_index === r.question_index);
+        const aiObj =
+          geminiSummaryByQ[r.question_index] ||
+          q?.ai_summary ||
+          buildInstantSmartSynthesis(r.question_index, qForSummary);
+        const aiText = aiObj
+          ? aiObj.themes.map((t) => `${t.title}: ${t.insight}`).join(" | ")
+          : "";
+        const sastTime = new Date(r.created_at).toLocaleString("en-ZA", {
+          timeZone: "Africa/Johannesburg",
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+        });
+
+        lines.push(
+          [r.session_code, qLabel, qPrompt, r.response_text, aiText, sastTime]
+            .map(escapeCsv)
+            .join(",")
+        );
+      }
+
+      const csvContent = "\uFEFF" + lines.join("\r\n");
+      const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const dateStamp = new Date().toISOString().slice(0, 10);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${activeCode}_Workshop_Responses_${dateStamp}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showNotice(`Exported ${rowsToExport.length} responses to CSV`, "success");
+    } catch {
+      showNotice("Could not export CSV right now.", "error");
+    } finally {
+      setExportingCsv(false);
     }
   };
 
@@ -1393,21 +1468,52 @@ export function WorkshopPulseView({
           )}
         </main>
 
-        {/* Subtle Facilitator Footer Action (per-question response reset for testing / cleanup) */}
-        <footer className="w-full max-w-6xl mx-auto px-6 pb-4 pt-1 flex items-center justify-end">
+        {/* Subtle Facilitator Footer Actions (responses-only CSV export + per-question reset) */}
+        <footer
+          className="w-full max-w-6xl mx-auto px-6 pb-4 pt-1 flex items-center justify-end"
+          style={{ gap: "8px" }}
+        >
+          <button
+            type="button"
+            disabled={exportingCsv}
+            onClick={handleHostExportCsv}
+            className="cursor-pointer transition-colors"
+            style={{
+              fontSize: "11px",
+              fontWeight: 500,
+              color: "#94a3b8",
+              opacity: 0.68,
+              background: "transparent",
+              border: "none",
+              padding: "2px 4px",
+            }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.opacity = "1";
+              e.currentTarget.style.color = "#64748b";
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.opacity = "0.68";
+              e.currentTarget.style.color = "#94a3b8";
+            }}
+          >
+            {exportingCsv ? "Exporting…" : "Export CSV"}
+          </button>
+
+          <span style={{ fontSize: "11px", color: "#cbd5e1", opacity: 0.7 }}>·</span>
+
           {confirmClearIdx === safeIdx ? (
             <div
               className="flex items-center"
-              style={{ gap: "10px", fontSize: "12px", color: "#64748b" }}
+              style={{ gap: "8px", fontSize: "11px", color: "#64748b" }}
             >
-              <span>Clear Activity {safeIdx + 1} responses?</span>
+              <span>Clear Activity {safeIdx + 1}?</span>
               <button
                 type="button"
                 disabled={clearingResponses}
                 onClick={() => handleHostClearQuestionResponses(safeIdx)}
                 className="cursor-pointer transition-opacity"
                 style={{
-                  fontSize: "12px",
+                  fontSize: "11px",
                   fontWeight: 600,
                   color: "#dc2626",
                   background: "transparent",
@@ -1425,7 +1531,7 @@ export function WorkshopPulseView({
                 onClick={() => setConfirmClearIdx(null)}
                 className="cursor-pointer"
                 style={{
-                  fontSize: "12px",
+                  fontSize: "11px",
                   fontWeight: 500,
                   color: "#94a3b8",
                   background: "transparent",
@@ -1442,10 +1548,10 @@ export function WorkshopPulseView({
               onClick={() => setConfirmClearIdx(safeIdx)}
               className="cursor-pointer transition-colors"
               style={{
-                fontSize: "12px",
+                fontSize: "11px",
                 fontWeight: 500,
                 color: "#94a3b8",
-                opacity: 0.72,
+                opacity: 0.68,
                 background: "transparent",
                 border: "none",
                 padding: "2px 4px",
@@ -1455,7 +1561,7 @@ export function WorkshopPulseView({
                 e.currentTarget.style.color = "#64748b";
               }}
               onMouseLeave={(e) => {
-                e.currentTarget.style.opacity = "0.72";
+                e.currentTarget.style.opacity = "0.68";
                 e.currentTarget.style.color = "#94a3b8";
               }}
             >
